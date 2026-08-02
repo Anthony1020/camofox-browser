@@ -5830,6 +5830,57 @@ app.post('/act', async (req, res) => {
           return { ok: true, targetId, url: tabState.page.url() };
         }
         
+        case 'select_option': {
+          // Set a native <select>. Advertised in the OpenAPI description for
+          // /act but previously unimplemented, so it fell through the switch and
+          // surfaced as a generic 500. fill()/click() cannot drive a <select> —
+          // Playwright's selectOption is the only way.
+          const { ref, selector, text, value, label, index } = params;
+          if (!ref && !selector) {
+            throw new Error('ref or selector required');
+          }
+
+          // Accept whichever the caller has. `text` is the documented field, so
+          // it is tried as a label first and falls back to a value, which is what
+          // callers passing e.g. a country code expect.
+          let choice;
+          if (index !== undefined && index !== null) choice = { index: Number(index) };
+          else if (label !== undefined) choice = { label: String(label) };
+          else if (value !== undefined) choice = { value: String(value) };
+          else if (text !== undefined) choice = { label: String(text) };
+          else throw new Error('one of text, label, value or index is required');
+
+          const doSelect = async (locator) => {
+            try {
+              return await locator.selectOption(choice, { timeout: 5000 });
+            } catch (err) {
+              // A label that is really an option value (e.g. "PE" for Peru).
+              if (choice.label !== undefined) {
+                return await locator.selectOption({ value: choice.label }, { timeout: 5000 });
+              }
+              throw err;
+            }
+          };
+
+          let selected;
+          if (ref) {
+            let locator = refToLocator(tabState.page, ref, tabState.refs);
+            if (!locator) {
+              log('info', 'auto-refreshing refs before select_option (openclaw)', { ref, hadRefs: tabState.refs.size });
+              tabState.refs = await buildRefs(tabState.page);
+              locator = refToLocator(tabState.page, ref, tabState.refs);
+            }
+            if (!locator) { const maxRef = tabState.refs.size > 0 ? `e${tabState.refs.size}` : 'none'; throw new StaleRefsError(ref, maxRef, tabState.refs.size); }
+            selected = await doSelect(locator);
+          } else {
+            selected = await doSelect(tabState.page.locator(selector));
+          }
+
+          await tabState.page.waitForTimeout(500);
+          tabState.refs = await buildRefs(tabState.page);
+          return { ok: true, targetId, url: tabState.page.url(), selected };
+        }
+
         case 'type': {
           const { ref, selector, text, submit, mode = 'fill', delay = 30 } = params;
           if (mode === 'fill' && !ref && !selector) {
