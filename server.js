@@ -707,7 +707,7 @@ async function probeGoogleSearch(candidateBrowser) {
   let context = null;
   try {
     context = await candidateBrowser.newContext({
-      viewport: { width: 1280, height: 720 },
+      viewport: null,
       permissions: ['geolocation'],
     });
     const page = await context.newPage();
@@ -952,7 +952,7 @@ async function launchBrowserInstance() {
     try {
       if (os.platform() === 'linux') {
         localVirtualDisplay = pluginCtx.createVirtualDisplay();
-        vdDisplay = localVirtualDisplay.get();
+        vdDisplay = await localVirtualDisplay.get();
         log('info', 'xvfb virtual display started', { display: vdDisplay, attempt });
       }
     } catch (err) {
@@ -979,6 +979,7 @@ async function launchBrowserInstance() {
         headless: useVirtualDisplay ? false : true,
         os: hostOS,
         humanize: true,
+        window: [1920, 1080],
         enable_cache: true,
         proxy: launchProxy,
         geoip: !!launchProxy,
@@ -1177,7 +1178,7 @@ async function getSession(userId, { trace = false } = {}) {
       }
       const b = await ensureBrowser();
       const contextOptions = {
-        viewport: { width: 1280, height: 720 },
+        viewport: null,
         permissions: ['geolocation'],
       };
       // When geoip is active (proxy configured), camoufox auto-configures
@@ -4416,6 +4417,25 @@ app.post('/tabs/:tabId/evaluate', authMiddleware(), express.json({ limit: '1mb' 
   }
 });
 
+app.post('/tabs/:tabId/add-init-script', authMiddleware(), express.json({ limit: '1mb' }), async (req, res) => {
+  try {
+    const { userId, script } = req.body;
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+    if (!script) return res.status(400).json({ error: 'script is required' });
+    const session = sessions.get(normalizeUserId(userId));
+    const found = session && findTab(session, req.params.tabId);
+    if (!found) return tabNotFoundResponse(res, req.params.tabId || req.body?.tabId);
+    session.lastAccess = Date.now();
+    const { tabState } = found;
+    await tabState.page.addInitScript({ content: script });
+    log('info', 'add-init-script', { reqId: req.reqId, tabId: req.params.tabId, userId });
+    res.json({ ok: true });
+  } catch (err) {
+    log('error', 'add-init-script failed', { reqId: req.reqId, error: err.message });
+    res.status(500).json({ error: safeError(err) });
+  }
+});
+
 // Structured extraction using JSON Schema with x-ref hints
 /**
  * @openapi
@@ -5965,7 +5985,7 @@ setInterval(async () => {
   
   let testContext;
   try {
-    testContext = await browser.newContext();
+    testContext = await browser.newContext({ viewport: null });
     const page = await testContext.newPage();
     await page.goto('about:blank', { timeout: 5000 });
     await page.close();
