@@ -60,7 +60,14 @@ WORKDIR /app
 
 COPY package.json package-lock.json ./
 COPY scripts/ ./scripts/
-RUN npm ci --omit=dev
+# camoufox-js pulls better-sqlite3, a native module, so node-gyp needs a
+# toolchain that node:22-slim does not ship -- without this npm ci fails with
+# "not found: make". Installed and removed in one layer so the compiler does not
+# ride along in the published image.
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
+    && npm ci --omit=dev \
+    && apt-get purge -y --auto-remove build-essential \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY server.js ./
 COPY camofox.config.json ./
