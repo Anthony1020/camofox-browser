@@ -1059,6 +1059,7 @@ async function launchBrowserInstance() {
         headless: useVirtualDisplay ? false : true,
         os: hostOS,
         humanize: true,
+        window: [1920, 1080],
         enable_cache: true,
         proxy: launchProxy,
         geoip: !!launchProxy,
@@ -1223,6 +1224,33 @@ async function closeAllSessions(reason, { clearDownloads = true, clearLocks = tr
   }
 }
 
+// Abort the resource types named by CAMOFOX_BLOCK_RESOURCES before they leave
+// the browser. Off unless configured, because it is a deliberate trade: an agent
+// reading the accessibility tree never needs images, while one taking
+// screenshots very much does, and the server cannot tell which it is serving.
+//
+// The saving is the point. A residential proxy bills by the gigabyte, and on a
+// heavy retail page images and fonts are the overwhelming majority of the
+// transfer while contributing nothing to the accessibility tree.
+//
+// Routing is installed per context so it covers every tab, including ones
+// created later. The handler must never throw: an unhandled rejection here
+// stalls the request rather than the resource, and a page that navigates away
+// mid-flight makes both abort() and continue() reject harmlessly.
+async function installResourceBlocking(context, userId) {
+  const blocked = new Set(CONFIG.blockResourceTypes);
+  if (blocked.size === 0) return;
+  await context.route('**/*', async (route) => {
+    try {
+      if (blocked.has(route.request().resourceType())) return await route.abort();
+      return await route.continue();
+    } catch {
+      // Request already handled, or its page is gone. Nothing left to do.
+    }
+  });
+  log('info', 'resource blocking enabled', { userId, blocked: [...blocked] });
+}
+
 async function getSession(userId, { trace = false } = {}) {
   const key = normalizeUserId(userId);
   let session = sessions.get(key);
@@ -1293,6 +1321,7 @@ async function getSession(userId, { trace = false } = {}) {
       }
       await pluginEvents.emitAsync('session:creating', { userId: key, contextOptions });
       const context = await b.newContext(contextOptions);
+      await installResourceBlocking(context, key);
 
       let tracePath = null;
       if (trace) {
@@ -4858,6 +4887,25 @@ app.post('/tabs/:tabId/evaluate', express.json({ limit: CONFIG.evaluateMaxBodySi
   }
 });
 
+app.post('/tabs/:tabId/add-init-script', authMiddleware(), express.json({ limit: '1mb' }), async (req, res) => {
+  try {
+    const { userId, script } = req.body;
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+    if (!script) return res.status(400).json({ error: 'script is required' });
+    const session = sessions.get(normalizeUserId(userId));
+    const found = session && findTab(session, req.params.tabId);
+    if (!found) return tabNotFoundResponse(res, req.params.tabId || req.body?.tabId);
+    session.lastAccess = Date.now();
+    const { tabState } = found;
+    await tabState.page.addInitScript({ content: script });
+    log('info', 'add-init-script', { reqId: req.reqId, tabId: req.params.tabId, userId });
+    res.json({ ok: true });
+  } catch (err) {
+    log('error', 'add-init-script failed', { reqId: req.reqId, error: err.message });
+    res.status(500).json({ error: safeError(err) });
+  }
+});
+
 // Structured extraction using JSON Schema with x-ref hints
 /**
  * @openapi
@@ -6254,6 +6302,57 @@ app.post('/act', async (req, res) => {
           return { ok: true, targetId, url: tabState.page.url() };
         }
         
+        case 'select_option': {
+          // Set a native <select>. Advertised in the OpenAPI description for
+          // /act but previously unimplemented, so it fell through the switch and
+          // surfaced as a generic 500. fill()/click() cannot drive a <select> —
+          // Playwright's selectOption is the only way.
+          const { ref, selector, text, value, label, index } = params;
+          if (!ref && !selector) {
+            throw new Error('ref or selector required');
+          }
+
+          // Accept whichever the caller has. `text` is the documented field, so
+          // it is tried as a label first and falls back to a value, which is what
+          // callers passing e.g. a country code expect.
+          let choice;
+          if (index !== undefined && index !== null) choice = { index: Number(index) };
+          else if (label !== undefined) choice = { label: String(label) };
+          else if (value !== undefined) choice = { value: String(value) };
+          else if (text !== undefined) choice = { label: String(text) };
+          else throw new Error('one of text, label, value or index is required');
+
+          const doSelect = async (locator) => {
+            try {
+              return await locator.selectOption(choice, { timeout: 5000 });
+            } catch (err) {
+              // A label that is really an option value (e.g. "PE" for Peru).
+              if (choice.label !== undefined) {
+                return await locator.selectOption({ value: choice.label }, { timeout: 5000 });
+              }
+              throw err;
+            }
+          };
+
+          let selected;
+          if (ref) {
+            let locator = refToLocator(tabState.page, ref, tabState.refs);
+            if (!locator) {
+              log('info', 'auto-refreshing refs before select_option (openclaw)', { ref, hadRefs: tabState.refs.size });
+              tabState.refs = await buildRefs(tabState.page);
+              locator = refToLocator(tabState.page, ref, tabState.refs);
+            }
+            if (!locator) { const maxRef = tabState.refs.size > 0 ? `e${tabState.refs.size}` : 'none'; throw new StaleRefsError(ref, maxRef, tabState.refs.size); }
+            selected = await doSelect(locator);
+          } else {
+            selected = await doSelect(tabState.page.locator(selector));
+          }
+
+          await tabState.page.waitForTimeout(500);
+          tabState.refs = await buildRefs(tabState.page);
+          return { ok: true, targetId, url: tabState.page.url(), selected };
+        }
+
         case 'type': {
           const { ref, selector, text, submit, mode = 'fill', delay = 30 } = params;
           if (mode === 'fill' && !ref && !selector) {
@@ -6409,7 +6508,7 @@ setInterval(async () => {
   
   let testContext;
   try {
-    testContext = await browser.newContext();
+    testContext = await browser.newContext({ viewport: null });
     const page = await testContext.newPage();
     await page.goto('about:blank', { timeout: 5000 });
     await page.close();
@@ -6521,6 +6620,14 @@ mountDocs(app);
 setupSentryErrorHandler(app);
 
 const server = app.listen(PORT, CONFIG.bindHost || undefined, async () => {
+  // Warn loudly about typos: an unrecognised type matches no request, so the
+  // only symptom of "iamge" is a bandwidth bill that never went down.
+  if (CONFIG.blockResourceTypesUnknown.length > 0) {
+    log('warn', 'CAMOFOX_BLOCK_RESOURCES has unrecognised entries; they block nothing', {
+      unknown: CONFIG.blockResourceTypesUnknown,
+      blocking: CONFIG.blockResourceTypes,
+    });
+  }
   startMemoryReporter();
   refreshActiveTabsGauge();
   refreshTabLockQueueDepth();

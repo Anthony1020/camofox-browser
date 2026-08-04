@@ -82,6 +82,42 @@ describe('loadConfig', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  test('blocks no resource types unless asked', () => {
+    delete process.env.CAMOFOX_BLOCK_RESOURCES;
+    const config = loadConfig();
+    expect(config.blockResourceTypes).toEqual([]);
+    expect(config.blockResourceTypesUnknown).toEqual([]);
+  });
+
+  test('parses CAMOFOX_BLOCK_RESOURCES, tolerating spacing and case', () => {
+    process.env.CAMOFOX_BLOCK_RESOURCES = ' image , MEDIA,font ';
+    const config = loadConfig();
+    expect(config.blockResourceTypes).toEqual(['image', 'media', 'font']);
+    expect(config.blockResourceTypesUnknown).toEqual([]);
+  });
+
+  test('separates unrecognised types instead of dropping them silently', () => {
+    // A typo matches no request, so blocking looks enabled while nothing is
+    // blocked -- and the only symptom is a proxy bill that never fell.
+    process.env.CAMOFOX_BLOCK_RESOURCES = 'image,iamge,videos';
+    const config = loadConfig();
+    expect(config.blockResourceTypes).toEqual(['image']);
+    expect(config.blockResourceTypesUnknown).toEqual(['iamge', 'videos']);
+  });
+
+  test('ignores empty entries and repeats', () => {
+    process.env.CAMOFOX_BLOCK_RESOURCES = 'image,,image, ,font';
+    const config = loadConfig();
+    expect(config.blockResourceTypes).toEqual(['image', 'font']);
+  });
+
+  test('forwards CAMOFOX_BLOCK_RESOURCES to the server subprocess whitelist', () => {
+    // Without this the setting is read in the parent and lost in the child,
+    // so blocking silently never happens in the process that serves requests.
+    process.env.CAMOFOX_BLOCK_RESOURCES = 'image,media,font';
+    expect(loadConfig().serverEnv.CAMOFOX_BLOCK_RESOURCES).toBe('image,media,font');
+  });
+
   test('disables default addons when CAMOFOX_DISABLE_DEFAULT_ADDONS is set', () => {
     delete process.env.CAMOFOX_DISABLE_DEFAULT_ADDONS;
     expect(loadConfig().disableDefaultAddons).toBe(false);
