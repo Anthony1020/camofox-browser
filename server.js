@@ -1130,6 +1130,33 @@ async function closeAllSessions(reason, { clearDownloads = true, clearLocks = tr
   }
 }
 
+// Abort the resource types named by CAMOFOX_BLOCK_RESOURCES before they leave
+// the browser. Off unless configured, because it is a deliberate trade: an agent
+// reading the accessibility tree never needs images, while one taking
+// screenshots very much does, and the server cannot tell which it is serving.
+//
+// The saving is the point. A residential proxy bills by the gigabyte, and on a
+// heavy retail page images and fonts are the overwhelming majority of the
+// transfer while contributing nothing to the accessibility tree.
+//
+// Routing is installed per context so it covers every tab, including ones
+// created later. The handler must never throw: an unhandled rejection here
+// stalls the request rather than the resource, and a page that navigates away
+// mid-flight makes both abort() and continue() reject harmlessly.
+async function installResourceBlocking(context, userId) {
+  const blocked = new Set(CONFIG.blockResourceTypes);
+  if (blocked.size === 0) return;
+  await context.route('**/*', async (route) => {
+    try {
+      if (blocked.has(route.request().resourceType())) return await route.abort();
+      return await route.continue();
+    } catch {
+      // Request already handled, or its page is gone. Nothing left to do.
+    }
+  });
+  log('info', 'resource blocking enabled', { userId, blocked: [...blocked] });
+}
+
 async function getSession(userId, { trace = false } = {}) {
   const key = normalizeUserId(userId);
   let session = sessions.get(key);
@@ -1200,6 +1227,7 @@ async function getSession(userId, { trace = false } = {}) {
       }
       await pluginEvents.emitAsync('session:creating', { userId: key, contextOptions });
       const context = await b.newContext(contextOptions);
+      await installResourceBlocking(context, key);
 
       let tracePath = null;
       if (trace) {
@@ -6139,6 +6167,14 @@ mountDocs(app);
 setupSentryErrorHandler(app);
 
 const server = app.listen(PORT, async () => {
+  // Warn loudly about typos: an unrecognised type matches no request, so the
+  // only symptom of "iamge" is a bandwidth bill that never went down.
+  if (CONFIG.blockResourceTypesUnknown.length > 0) {
+    log('warn', 'CAMOFOX_BLOCK_RESOURCES has unrecognised entries; they block nothing', {
+      unknown: CONFIG.blockResourceTypesUnknown,
+      blocking: CONFIG.blockResourceTypes,
+    });
+  }
   startMemoryReporter();
   refreshActiveTabsGauge();
   refreshTabLockQueueDepth();

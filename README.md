@@ -620,6 +620,7 @@ Reddit macros return JSON directly (no HTML parsing needed):
 | `CAMOFOX_TRACES_DIR` | Directory for session trace zips | `~/.camofox/traces` |
 | `CAMOFOX_TRACES_MAX_BYTES` | Max size per trace, removed on next startup if exceeded | `52428800` (50MB) |
 | `CAMOFOX_TRACES_TTL_HOURS` | Traces older than this are swept on startup | `24` |
+| `CAMOFOX_BLOCK_RESOURCES` | Comma-separated [resource types](https://playwright.dev/docs/api/class-request#request-resource-type) aborted before they leave the browser, e.g. `image,media,font`. Cuts bandwidth sharply on heavy pages — worth it when you read snapshots, wrong when you take screenshots. Unrecognised entries are logged as a warning at startup and block nothing. | - (off) |
 | `MAX_SESSIONS` | Max concurrent browser sessions | `50` |
 | `MAX_TABS_PER_SESSION` | Max tabs per session | `10` |
 | `SESSION_TIMEOUT_MS` | Session inactivity timeout | `1800000` (30min) |
