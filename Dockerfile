@@ -72,6 +72,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
 COPY server.js ./
 COPY camofox.config.json ./
 COPY lib/ ./lib/
+# lib/cookies.js imports ../mcp/lib/cookies.mjs, so omitting mcp/ does not fail
+# the build -- it fails at runtime, and only for the persistence plugin:
+#   plugin load failed | persistence | Cannot find module '/app/mcp/lib/cookies.mjs'
+# The server then runs happily with no session persistence at all, silently
+# discarding every saved storage state.
+COPY mcp/ ./mcp/
 COPY plugins/ ./plugins/
 COPY scripts/ ./scripts/
 
