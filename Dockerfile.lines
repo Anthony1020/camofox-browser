@@ -1,0 +1,8 @@
+# Overlay on the pinned image: only lib/ changes (PROXY_LINES, a pool of full
+# host:port:user:pass lines). Everything else — the Camoufox binary, node
+# modules, plugins — is byte for byte the 77b91ae image, which stays as the
+# rollback. Build:
+#   docker build -f Dockerfile.lines -t camofox-browser:<this commit> .
+ARG BASE=camofox-browser:77b91ae
+FROM ${BASE}
+COPY lib/config.js lib/proxy.js ./lib/
